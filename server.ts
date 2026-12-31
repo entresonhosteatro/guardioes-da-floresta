@@ -11,8 +11,12 @@
 //             ROOM_TTL_HOURS (6 — sala sem acesso por esse tempo é apagada)
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ACTION_NAMES, cleanupRooms, roomCount, runAction } from "./game.ts";
+
+// Pasta deste arquivo (não depende da pasta de onde o processo foi iniciado).
+const BASE_DIR = dirname(fileURLToPath(import.meta.url));
 
 const PORT = Number(process.env.PORT ?? 3000);
 const HOST = process.env.HOST ?? "0.0.0.0";
@@ -67,14 +71,56 @@ const server = createServer(async (req: any, res: any) => {
 
   if (url.pathname !== "/actions") {
     // Jogo (frontend) servido do mesmo domínio: um deploy só.
+    // Aceita as duas estruturas: public/index.html + public/assets/...
+    // ou o index.html único (tudo embutido) na raiz, ao lado do server.ts.
     if (req.method === "GET" || req.method === "HEAD") {
-      const rel = url.pathname === "/" ? "index.html" : normalize(decodeURIComponent(url.pathname)).replace(/^[/\\]+/, "");
-      const types:any={".html":"text/html; charset=utf-8",".js":"text/javascript",".css":"text/css",".webp":"image/webp",".jpg":"image/jpeg",".png":"image/png",".svg":"image/svg+xml"};
+      let rel: string;
       try {
-        const data = await readFile(join(process.cwd(), "public", rel));
-        res.writeHead(200, {"Content-Type": types[extname(rel)] ?? "application/octet-stream"});
-        res.end(req.method === "HEAD" ? undefined : data);
-      } catch { sendJson(res,404,{error:"Arquivo não encontrado."}); }
+        rel = url.pathname === "/" ? "index.html" : normalize(decodeURIComponent(url.pathname)).replace(/^[/\\]+/, "");
+      } catch {
+        sendJson(res, 400, { error: "Endereço inválido." });
+        return;
+      }
+      const types: any = {
+        ".html": "text/html; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".webp": "image/webp",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".svg": "image/svg+xml",
+        ".ico": "image/x-icon",
+        ".json": "application/json; charset=utf-8",
+      };
+      // Nunca servir código-fonte nem arquivos de configuração do servidor.
+      if ([".ts", ".mts", ".cts", ".env", ".yaml", ".yml", ".toml"].includes(extname(rel).toLowerCase())) {
+        sendJson(res, 404, { error: "Arquivo não encontrado." });
+        return;
+      }
+      // Candidatos em ordem: estrutura completa, raiz, e assets achatados
+      // (upload pelo celular costuma perder as pastas).
+      const candidates = [
+        join(BASE_DIR, "public", rel),
+        join(BASE_DIR, rel),
+        join(BASE_DIR, "public", "assets", basename(rel)),
+        join(BASE_DIR, "assets", basename(rel)),
+      ];
+      for (const candidate of candidates) {
+        const full = resolve(candidate);
+        if (full !== BASE_DIR && !full.startsWith(BASE_DIR + sep)) continue;
+        try {
+          const data = await readFile(full);
+          res.writeHead(200, {
+            "Content-Type": types[extname(full).toLowerCase()] ?? "application/octet-stream",
+            "Content-Length": data.length,
+            "Cache-Control": extname(full) === ".html" ? "no-cache" : "public, max-age=86400",
+          });
+          res.end(req.method === "HEAD" ? undefined : data);
+          return;
+        } catch { /* tenta o próximo candidato */ }
+      }
+      sendJson(res, 404, { error: "Arquivo não encontrado." });
       return;
     }
     sendJson(res, 404, { error: "Rota não encontrada." }); return;
