@@ -36,7 +36,7 @@ interface PlayerState {
   doubleMission: boolean;
   luckyDice: boolean;
   vento: number;
-  skipSix: boolean;
+  skipOne: boolean;
   rerollBanked: boolean;
   plantador: boolean;
 }
@@ -92,7 +92,7 @@ interface GameState {
   players: PlayerState[];
   turnOrder: number[];
   currentIdx: number;
-  consecutiveSixes: number;
+  consecutiveOnes: number;
   extraRoll: boolean;
   hasRolled: boolean;
   bonusUsedThisTurn: boolean;
@@ -219,7 +219,7 @@ function freshPlayer(
     doubleMission: false,
     luckyDice: false,
     vento: 0,
-    skipSix: false,
+    skipOne: false,
     rerollBanked: false,
     plantador: false,
   };
@@ -231,7 +231,7 @@ function freshState(players: PlayerState[]): GameState {
     players,
     turnOrder: [],
     currentIdx: 0,
-    consecutiveSixes: 0,
+    consecutiveOnes: 0,
     extraRoll: false,
     hasRolled: false,
     bonusUsedThisTurn: false,
@@ -395,7 +395,7 @@ function applyEvent(state: GameState, player: PlayerState, idx: number) {
   if (ev.move) moveByEffect(state, player, ev.move);
   if (ev.moveAll)
     for (const p of state.players) if (!p.finished) moveByEffect(state, p, ev.moveAll);
-  if (ev.skipSix) player.skipSix = true;
+  if (ev.skipOne || ev.skipSix) player.skipOne = true;
   if (ev.drawHelp) {
     const h = draw(state.decks.help, state.discards.help);
     player.help.push(h);
@@ -556,7 +556,7 @@ function endTurn(state: GameState, mode: string) {
   state.extraRoll = false;
   state.hasRolled = false;
   state.bonusUsedThisTurn = false;
-  state.consecutiveSixes = 0;
+  state.consecutiveOnes = 0;
   const cur = currentPlayer(state);
   if (state.finalRemaining && cur) {
     state.finalRemaining = state.finalRemaining.filter((id) => id !== cur.id);
@@ -851,12 +851,15 @@ function intField(
 
 const nameArg = (a: Record<string, unknown>) =>
   strField(a, "name", { trim: true, min: 1, max: 24, message: "Escreva seu nome." });
+// Senha normalizada (sem espaços nas pontas, minúsculas): teclado de
+// celular capitaliza a primeira letra e trancava o convidado fora.
 const passwordArg = (a: Record<string, unknown>) =>
   strField(a, "password", {
+    trim: true,
     min: 3,
     max: 30,
     message: "A senha precisa de pelo menos 3 caracteres.",
-  });
+  }).toLowerCase();
 const codeArg = (a: Record<string, unknown>) =>
   strField(a, "code", { trim: true, min: 4, max: 8 }).toUpperCase();
 const tokenArg = (a: Record<string, unknown>) =>
@@ -941,6 +944,41 @@ export const actions: Record<string, (raw: unknown) => Promise<unknown>> = {
     }
   },
 
+  // Prévia para quem vai entrar: quais personagens já foram escolhidos.
+  // Exige código + senha (a mesma da sala): sem a senha, ninguém descobre
+  // se a sala existe nem quem está nela só chutando códigos. Código errado
+  // e senha errada recebem a MESMA resposta genérica, sem vazar ocupados.
+  // Devolve só personagem + nome de quem escolheu (o que o convidado veria
+  // no lobby ao entrar) — nunca token, código pessoal ou estado do jogo.
+  async previewRoom(raw: unknown) {
+    const a = asObject(raw);
+    const args = { code: codeArg(a), password: passwordArg(a) };
+    const generic =
+      "Código ou senha não conferem. Confira os dois como o anfitrião passou para ver os personagens livres.";
+    const room = loadRoom(args.code);
+    if (!room) {
+      // Hash descartável para a resposta demorar parecido com a de senha
+      // errada numa sala existente (não vira oráculo de existência).
+      await sha256(`${args.code}:${args.password}`);
+      throw new Error(generic);
+    }
+    const hash = await sha256(`${room.salt}:${args.password}`);
+    if (!safeEqual(hash, room.passwordHash)) throw new Error(generic);
+    room.lastAccessAt = Date.now();
+    return {
+      code: room.code,
+      phase: room.state.phase,
+      playerCount: room.state.players.length,
+      maxPlayers: 6,
+      taken: room.state.players.map((p) => ({
+        character: p.character,
+        name: p.name,
+        isHost: p.isHost,
+      })),
+      takenCharacters: room.state.players.map((p) => p.character),
+    };
+  },
+
   // Entra numa sala com código + senha + nome + personagem; mesmo nome + código pessoal reconecta.
   async joinRoom(raw: unknown) {
     const a = asObject(raw);
@@ -956,7 +994,7 @@ export const actions: Record<string, (raw: unknown) => Promise<unknown>> = {
     const hash = await sha256(`${room.salt}:${args.password}`);
     if (!safeEqual(hash, room.passwordHash))
       throw new Error(
-        "Senha incorreta para esta sala. Confira a senha exatamente como o anfitrião passou, incluindo letras maiúsculas e minúsculas.",
+        "Senha incorreta para esta sala. Confira a senha como o anfitrião passou (maiúsculas e minúsculas não importam).",
       );
     const state = room.state;
     const nameKey = args.name.toLowerCase();
@@ -1190,8 +1228,8 @@ export const actions: Record<string, (raw: unknown) => Promise<unknown>> = {
     state.hasRolled = true;
     state.rollSeq += 1;
 
-    // Terceiro 6 seguido: o Tico se empolgou, para onde está e passa a vez.
-    if (base === 6 && state.consecutiveSixes >= 2) {
+    // Terceiro 1 seguido: o Tico se empolgou, para onde está e passa a vez.
+    if (base === 1 && state.consecutiveOnes >= 2) {
       state.lastRoll = {
         id: state.rollSeq,
         playerId: player.id,
@@ -1204,7 +1242,7 @@ export const actions: Record<string, (raw: unknown) => Promise<unknown>> = {
       };
       log(
         state,
-        `${player.name} tirou 6 pela terceira vez seguida! O Tico se empolgou: para onde está e passa a vez.`,
+        `${player.name} tirou 1 pela terceira vez seguida! O Tico se empolgou: para onde está e passa a vez.`,
         "dice",
       );
       state.extraRoll = false;
@@ -1240,23 +1278,23 @@ export const actions: Record<string, (raw: unknown) => Promise<unknown>> = {
       "dice",
     );
 
-    if (base === 6) {
+    if (base === 1) {
       player.seeds += 1;
-      state.consecutiveSixes += 1;
-      if (player.skipSix) {
-        player.skipSix = false;
+      state.consecutiveOnes += 1;
+      if (player.skipOne) {
+        player.skipOne = false;
         state.extraRoll = false;
         log(
           state,
-          `${player.name} tirou 6 e ganhou 1 semente, mas o barulho na mata impede jogar de novo.`,
+          `${player.name} tirou 1 e ganhou 1 semente, mas o barulho na mata impede jogar de novo.`,
           "seed",
         );
       } else {
         state.extraRoll = true;
-        log(state, `${player.name} tirou 6: +1 semente e joga de novo!`, "seed");
+        log(state, `${player.name} tirou 1: +1 semente e joga de novo!`, "seed");
       }
     } else {
-      state.consecutiveSixes = 0;
+      state.consecutiveOnes = 0;
       state.extraRoll = player.rerollBanked;
       if (player.rerollBanked) {
         player.rerollBanked = false;
@@ -1275,6 +1313,12 @@ export const actions: Record<string, (raw: unknown) => Promise<unknown>> = {
       } else if (pendingAfter.kind !== "mimic") {
         encounterCheck(state, player);
       }
+    }
+    // A carta só aparece na tela quando o peão termina de andar casa a
+    // casa (giro do dado + um passo por casa); o prazo da pergunta conta
+    // a partir da chegada, não da rolagem.
+    if (state.pending && state.pending.kind !== "info") {
+      state.pending.deadline += 650 + (path.length + Math.abs(player.position - pos)) * 340;
     }
     saveRoom(room, state);
     return { room: publicRoom(room, state, me.id), playerId: me.id, token: null, reconnectCode: null };

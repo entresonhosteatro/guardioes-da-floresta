@@ -271,6 +271,8 @@ export interface GameEvent {
   seedsAll?: number;
   moveAll?: number;
   drawHelp?: boolean;
+  skipOne?: boolean;
+  /** @deprecated nome antigo, aceito por compatibilidade */
   skipSix?: boolean;
 }
 
@@ -284,7 +286,7 @@ export const EVENTS: GameEvent[] = [
   { title: "Flores Novas", text: "Uma abelha te mostrou flores novas: ganhe 1 semente.", character: "fada-luna", seeds: 1 },
   { title: "Lixo Recolhido", text: "Alguém deixou lixo na trilha. Você recolheu: ganhe 2 sementes.", character: "joao", seeds: 2 },
   { title: "Rio Baixo", text: "O rio baixou. Ajude regando: devolva 1 semente, avance 2.", character: "tellus", seeds: -1, move: 2 },
-  { title: "Barulho na Mata", text: "Barulho espantou os animais: na próxima vez, tirar 6 não joga de novo.", character: "tico", skipSix: true },
+  { title: "Barulho na Mata", text: "Barulho espantou os animais: na próxima vez, tirar 1 não joga de novo.", character: "tico", skipOne: true },
   { title: "Arco-Íris", text: "Sol depois da chuva e arco-íris: todos avançam 1 casa.", character: "fada-luna", moveAll: 1 },
   { title: "Muda Nova", text: "Uma muda nasceu onde você passou: ganhe 2 sementes.", character: "tellus", seeds: 2 },
   { title: "Perdido na Mata", text: "Você se perdeu entre as árvores: volte 3 casas.", character: "duende-bento", move: -3 },
